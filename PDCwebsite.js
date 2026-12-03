@@ -14,14 +14,21 @@ let walkTime = 18000;
 
 let showIntro = true;
 
-let nextAdTime = 1500;
-let adGap = 1500;
+let minSteps = 0;  // lowest and highest step days 
+let maxSteps = 0;
+let minAds = 12;   // fewest ads a day can get
+let maxAds = 60;   // most ads a day can get
+let adTotal = 0;   // ads for the selected day
+let adsSpawned = 0;
 
-let phoneStepLimit = 0; // 0 = every day gets the message
+let redStepLimit = 13000;
 let phonePromptAt = 2 / 3;
 let showPhoneMessage = false;
 let phoneAnswered = false;
-let phoneOff = false;
+
+let adsPaused = false;  // true for 30 seconds after clicking Yes
+let pauseStart = 0;
+let pauseLength = 30000;
 
 async function setup() {
   let canvas = createCanvas(windowWidth, windowHeight);
@@ -42,6 +49,14 @@ async function setup() {
 
   phoneAlert = await loadSound("phonealert.mp3");
   table = await loadTable("PDC.csv", ",", "header");
+
+  // find the smallest and biggest step days
+  minSteps = getSteps(0);
+  maxSteps = getSteps(0);
+  for (let i = 0; i < table.getRowCount(); i++) {
+    minSteps = min(minSteps, getSteps(i));
+    maxSteps = max(maxSteps, getSteps(i));
+  }
 
   dateMenu = createSelect();
   dateMenu.parent("controls");
@@ -64,6 +79,10 @@ function windowResized() {
 function draw() {
   if (!table) return;
 
+  if (adsPaused && millis() - pauseStart > pauseLength) {
+    adsPaused = false;
+  }
+
   if (showIntro) {
     drawIntro();
     return;
@@ -74,39 +93,39 @@ function draw() {
   let visibleDots = floor(dots.length * progress);
   let steps = getSteps(selectedDay);
 
-  // new ad, each one comes faster
-  if (!phoneOff && elapsed < walkTime && elapsed > nextAdTime) {
-    ads.push({
-      x: random(110, width - 110),
-      y: random(110, height - 110),
-      img: random(images),
-      closed: false
-    });
-    phoneAlert.play();
-    adGap = max(250, adGap * 0.8);
-    nextAdTime = nextAdTime + adGap;
+  // next ad is due; ads due during the pause are skipped
+  if (adsSpawned < adTotal && elapsed > adTime(adsSpawned)) {
+    if (!adsPaused) {
+      ads.push({
+        x: random(110, width - 110),
+        y: random(110, height - 110),
+        img: random(images),
+        closed: false
+      });
+      phoneAlert.play();
+    }
+    adsSpawned++;
   }
 
-  if (steps > phoneStepLimit && progress >= phonePromptAt && !phoneAnswered) {
+  if (steps > redStepLimit && progress >= phonePromptAt && !phoneAnswered) {
     showPhoneMessage = true;
   }
 
-  // background turns red as ads pile up
-  let redAmount = constrain((ads.length - 2) / 10, 0, 1);
-  if (phoneOff) redAmount = 0;
+  let redAmount = 0;
+  if (steps > redStepLimit && !adsPaused) {
+    redAmount = constrain((ads.length - 2) / 10, 0, 1);
+  }
   let bg = lerpColor(color(20, 23, 25), color(220, 20, 20), redAmount);
   background(bg);
   select("body").style("background", bg.toString());
 
-  // walking dots
   noStroke();
   fill(90, 210, 170);
   for (let i = 0; i < visibleDots; i++) {
     ellipse(dots[i].x, dots[i].y, 18, 18);
   }
 
-  // ads
-  if (!phoneOff) {
+  if (!adsPaused) {
     for (let ad of ads) {
       if (!ad.closed) {
         fill(235);
@@ -114,10 +133,7 @@ function draw() {
         image(ad.img, ad.x, ad.y, 200, 200);
       }
     }
-  }
 
-  // pop-ups
-  if (!phoneOff) {
     for (let p of popups) {
       let age = elapsed - p.start;
       if (age > 0 && age < 4000 && !p.closed) {
@@ -134,7 +150,6 @@ function draw() {
     }
   }
 
-  // text
   fill(220, 240, 225);
   textAlign(LEFT);
   textSize(13);
@@ -146,7 +161,6 @@ function draw() {
   textSize(11);
   text("click an ad to close it", 35, 205);
 
-  // power off message
   if (showPhoneMessage) {
     fill(235);
     rect(width / 2, height / 2, width, height);
@@ -162,7 +176,6 @@ function draw() {
     textSize(46);
     text("Do you want to power\nyour phone off?", width / 2, height * 0.27);
 
-    // feeling text in the middle
     textSize(22);
     text(
       "Feeling: overwhelmed.\n" +
@@ -182,11 +195,15 @@ function draw() {
   }
 }
 
+// when ad number k appears: spread across the walk, faster toward the end
+function adTime(k) {
+  return 1500 + 14000 * pow(k / adTotal, 0.7);
+}
+
 function drawIntro() {
   background(20, 23, 25);
   select("body").style("background", "rgb(20, 23, 25)");
 
-  // bobbing dots
   noStroke();
   fill(90, 210, 170);
   for (let i = 0; i < 15; i++) {
@@ -231,15 +248,16 @@ function makeDay() {
   ads = [];
   popups = [];
 
-  nextAdTime = 1500;
-  adGap = 1500;
   showPhoneMessage = false;
   phoneAnswered = false;
-  phoneOff = false;
 
   let steps = getSteps(selectedDay);
 
-  // walk: one dot per 100 steps, turning a little every 20 dots
+  // more steps = more ads (12 to 60)
+  adTotal = round(map(steps, minSteps, maxSteps, minAds, maxAds));
+  adsSpawned = 0;
+
+  // one dot per 100 steps, turning a little every 20 dots
   let x = random(100, width - 100);
   let y = random(200, height - 50);
   let angle = random(TWO_PI);
@@ -256,7 +274,6 @@ function makeDay() {
     x = x + cos(angle) * 22;
     y = y + sin(angle) * 22;
 
-    // at an edge, turn toward the middle
     if (x < 40 || x > width - 40 || y < 130 || y > height - 40) {
       angle = atan2(height / 2 - y, width / 2 - x);
       x = constrain(x, 40, width - 40);
@@ -264,7 +281,6 @@ function makeDay() {
     }
   }
 
-  // one pop-up per 500 steps
   for (let i = 0; i < steps / 500; i++) {
     popups.push({
       start: random(1500, walkTime - 4000),
@@ -281,7 +297,6 @@ function makeDay() {
 function mousePressed() {
   userStartAudio();
 
-  // begin button
   if (showIntro) {
     if (abs(mouseX - width / 2) < 100 && abs(mouseY - height * 0.78) < 28) {
       showIntro = false;
@@ -290,10 +305,10 @@ function mousePressed() {
     return;
   }
 
-  // power off buttons
   if (showPhoneMessage) {
     if (abs(mouseX - (width / 2 - 200)) < 170 && abs(mouseY - height * 0.76) < 45) {
-      phoneOff = true;
+      adsPaused = true;
+      pauseStart = millis();
       phoneAnswered = true;
       showPhoneMessage = false;
       ads = [];
@@ -306,7 +321,6 @@ function mousePressed() {
     return;
   }
 
-  // close the top ad that was clicked
   for (let i = ads.length - 1; i >= 0; i--) {
     if (!ads[i].closed && abs(mouseX - ads[i].x) < 110 && abs(mouseY - ads[i].y) < 110) {
       ads[i].closed = true;
@@ -314,7 +328,6 @@ function mousePressed() {
     }
   }
 
-  // close a pop-up
   for (let p of popups) {
     if (abs(mouseX - p.x) < 150 && abs(mouseY - p.y) < 150) {
       p.closed = true;
@@ -327,3 +340,4 @@ function changeDay() {
   showIntro = false;
   makeDay();
 }
+//30 sec booolean
